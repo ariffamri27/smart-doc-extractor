@@ -17,6 +17,8 @@ export default function App() {
   const [error, setError] = useState('')
   const [messages, setMessages] = useState([])
   const [chatBusy, setChatBusy] = useState(false)
+  const [progress, setProgress] = useState('')
+  const [provider, setProvider] = useState('')
 
   useEffect(() => () => file && URL.revokeObjectURL(file.previewUrl), [file])
 
@@ -28,8 +30,10 @@ export default function App() {
       const prepared = await prepareFile(rawFile)
       setFile(prepared)
       setStatus('extracting')
-      const result = await extractDocument(prepared)
-      setDoc(result)
+      setProgress('')
+      const result = await extractDocument(prepared, setProgress)
+      setDoc(result.document)
+      setProvider(result.provider || '')
       setStatus('done')
     } catch (e) {
       setError(e.message)
@@ -43,7 +47,7 @@ export default function App() {
       const blob = await res.blob()
       run(new File([blob], 'sample-invoice.png', { type: 'image/png' }))
     } catch {
-      setError('Gagal muatkan dokumen contoh.')
+      setError('Failed to load the sample document.')
     }
   }
 
@@ -112,7 +116,9 @@ export default function App() {
                   <div className="spinner" />
                   <div>
                     <p><strong>Reading your document…</strong></p>
-                    <p className="muted small">The AI is identifying the document and extracting the details.</p>
+                    <p className="muted small">
+                      {progress || 'The AI is identifying the document and extracting the details.'}
+                    </p>
                   </div>
                 </div>
               )}
@@ -126,7 +132,7 @@ export default function App() {
 
               {status === 'done' && doc && (
                 <>
-                  <Results doc={doc} />
+                  <Results doc={doc} provider={provider} />
                   <Chat doc={doc} messages={messages} onSend={ask} busy={chatBusy} />
                 </>
               )}

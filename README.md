@@ -3,7 +3,7 @@
 Upload any document (photo, scan or PDF). An LLM identifies the document type, extracts the key
 fields, tables and full text as structured JSON, and lets you chat with the document.
 
-**Stack:** React (Vite) · Cloudflare Workers · Google Gemini API
+**Stack:** React (Vite) · Cloudflare Workers · Google Gemini API · Cloudflare Workers AI (fallback)
 
 ## How it works
 
@@ -16,6 +16,13 @@ React UI  ──POST /api/extract──▶  Cloudflare Worker  ──▶  Gemini
 - `worker/index.js` is the backend API. The Gemini API key only lives here, never in the browser.
 - Uploaded files are processed in memory and not stored.
 
+## AI providers
+
+Set `AI_PROVIDER` in `wrangler.jsonc`:
+- `auto` (default): Gemini first, falls back to Cloudflare Workers AI if Gemini is busy or fails
+- `gemini`: Gemini only
+- `workers-ai`: Workers AI only (no API key needed). Digital PDFs are read with `toMarkdown`; scanned PDFs are rendered to images in the browser (first 3 pages) with pdf.js.
+
 ## Run locally
 
 1. Get a free Gemini API key: https://aistudio.google.com/apikey
@@ -23,12 +30,16 @@ React UI  ──POST /api/extract──▶  Cloudflare Worker  ──▶  Gemini
    ```
    GEMINI_API_KEY=your-key-here
    ```
-3. Install and run:
+3. Log in to Cloudflare once (Workers AI runs on Cloudflare even in local dev):
+   ```bash
+   npx wrangler login
+   ```
+4. Install and run:
    ```bash
    npm install
    npm run dev
    ```
-4. Open http://localhost:5173
+5. Open http://localhost:5173
 
 `.dev.vars` is in `.gitignore`, so your key is never pushed to GitHub.
 

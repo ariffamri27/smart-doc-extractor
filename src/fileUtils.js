@@ -7,22 +7,23 @@ export const ACCEPTED = 'image/png,image/jpeg,image/webp,application/pdf'
 // supaya cepat dihantar dan tak melebihi had 5 MB.
 export async function prepareFile(file) {
   if (file.type === 'application/pdf') {
-    if (file.size > MAX_BYTES) throw new Error('PDF terlalu besar. Maksimum 5 MB.')
+    if (file.size > MAX_BYTES) throw new Error('PDF is too large. Maximum size is 5 MB.')
     return {
       name: file.name,
       mimeType: file.type,
       data: await toBase64(file),
       previewUrl: URL.createObjectURL(file),
       isPdf: true,
+      raw: file, // fail asal, untuk render muka surat kalau PDF hasil scan
     }
   }
 
   if (!file.type.startsWith('image/')) {
-    throw new Error('Jenis fail tidak disokong. Guna PNG, JPG, WEBP atau PDF.')
+    throw new Error('File type not supported. Use PNG, JPG, WEBP or PDF.')
   }
 
   const blob = await shrinkImage(file)
-  if (blob.size > MAX_BYTES) throw new Error('Gambar terlalu besar walaupun selepas dikecilkan.')
+  if (blob.size > MAX_BYTES) throw new Error('Image is still too large after resizing.')
   return {
     name: file.name,
     mimeType: blob.type,
@@ -45,7 +46,7 @@ async function shrinkImage(file) {
   canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height)
   bitmap.close?.()
   return new Promise((resolve, reject) =>
-    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Gagal proses gambar.'))), 'image/jpeg', 0.88),
+    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Failed to process the image.'))), 'image/jpeg', 0.88),
   )
 }
 
@@ -53,7 +54,7 @@ function toBase64(blob) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
     reader.onload = () => resolve(String(reader.result).split(',')[1])
-    reader.onerror = () => reject(new Error('Gagal baca fail.'))
+    reader.onerror = () => reject(new Error('Failed to read the file.'))
     reader.readAsDataURL(blob)
   })
 }

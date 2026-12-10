@@ -2,7 +2,9 @@ import { useState } from 'react'
 
 const TABS = ['Overview', 'Tables', 'Full text', 'JSON']
 
-export default function Results({ doc }) {
+const PROVIDER_LABEL = { gemini: 'Google Gemini', 'workers-ai': 'Cloudflare Workers AI' }
+
+export default function Results({ doc, provider }) {
   const [tab, setTab] = useState('Overview')
   const [copied, setCopied] = useState(false)
   const jsonText = JSON.stringify(doc, null, 2)
@@ -36,6 +38,7 @@ export default function Results({ doc }) {
             <span className={`badge badge--${doc.confidence}`}>{doc.confidence} confidence</span>
           </div>
           <h2 className="results__title">{doc.title}</h2>
+          {provider && <p className="muted small provider">Read by {PROVIDER_LABEL[provider] || provider}</p>}
         </div>
       </div>
 

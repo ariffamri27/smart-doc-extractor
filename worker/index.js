@@ -8,7 +8,12 @@
 //   "workers-ai" -> Cloudflare Workers AI sahaja (tak perlu API key)
 
 const ALLOWED_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'application/pdf']
+const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp']
 const MAX_FILE_BYTES = 5 * 1024 * 1024 // 5 MB
+const MAX_PAGES = 3 // muka surat PDF scan yang dihantar sebagai gambar
+const MAX_TOTAL_BYTES = 8 * 1024 * 1024
+const MIN_PDF_TEXT_CHARS = 80 // kurang dari ni = anggap PDF scan (tiada teks)
+const MAX_PDF_TEXT_CHARS = 40000
 const MAX_HISTORY = 12
 const MAX_QUESTION_CHARS = 1000
 const MAX_DOC_TEXT_CHARS = 60000
@@ -78,7 +83,9 @@ export default {
       } catch (err) {
         if (!err.publicMessage) console.error(err)
         const status = err.status || 500
-        return json({ error: err.publicMessage || 'Ralat tidak dijangka. Cuba lagi.' }, status)
+        const body = { error: err.publicMessage || 'Unexpected error. Please try again.' }
+        if (err.code) body.code = err.code
+        return json(body, status)
       }
     }
 
@@ -90,38 +97,64 @@ export default {
 // ---------- Endpoints ----------
 
 async function handleExtract(request, env) {
-  const { data, mimeType } = await readJson(request)
+  const input = validateExtractInput(await readJson(request))
 
-  if (typeof data !== 'string' || !data) throw publicError(400, 'Tiada fail dihantar.')
-  if (!ALLOWED_TYPES.includes(mimeType)) {
-    throw publicError(400, 'Jenis fail tidak disokong. Guna PNG, JPG, WEBP atau PDF.')
-  }
-  if (Math.floor((data.length * 3) / 4) > MAX_FILE_BYTES) {
-    throw publicError(413, 'Fail terlalu besar. Maksimum 5 MB.')
-  }
-
-  const { text, provider } = await withProviders(env, {
-    gemini: () => geminiExtract(env, data, mimeType),
-    workersAi: () => {
-      if (mimeType === 'application/pdf') {
-        throw publicError(400, 'AI sandaran tak support PDF. Cuba upload gambar (PNG/JPG).')
-      }
-      return workersAiExtract(env, data, mimeType)
-    },
+  const { text, provider, pdfText } = await withProviders(env, {
+    gemini: () => geminiExtract(env, input),
+    workersAi: () => workersAiExtract(env, input),
   })
 
   const parsed = parseJsonLoose(text)
   if (!parsed) {
-    throw publicError(502, 'AI tak dapat baca dokumen ni dengan betul. Cuba gambar yang lebih jelas.')
+    throw publicError(502, 'The AI could not read this document properly. Try a clearer image.')
   }
-  return json({ document: normaliseDoc(parsed), provider })
+  const doc = normaliseDoc(parsed)
+  // Kalau PDF dibaca guna toMarkdown, guna teks asal sebagai fullText bila model tertinggal
+  if (!doc.fullText && pdfText) doc.fullText = pdfText
+  return json({ document: doc, provider })
+}
+
+// Terima sama ada:
+//   { data, mimeType }                     -> satu gambar atau satu PDF
+//   { pages: [{ data, mimeType }, ...] }   -> muka surat PDF scan yang dah ditukar jadi gambar di browser
+function validateExtractInput(body) {
+  if (Array.isArray(body.pages)) {
+    const pages = body.pages.slice(0, MAX_PAGES)
+    if (pages.length === 0) throw publicError(400, 'No pages were sent.')
+    let total = 0
+    for (const p of pages) {
+      if (typeof p?.data !== 'string' || !IMAGE_TYPES.includes(p.mimeType)) {
+        throw publicError(400, 'Invalid page format.')
+      }
+      total += Math.floor((p.data.length * 3) / 4)
+    }
+    if (total > MAX_TOTAL_BYTES) throw publicError(413, 'Pages are too large.')
+    return { kind: 'images', images: pages }
+  }
+
+  const { data, mimeType } = body
+  if (typeof data !== 'string' || !data) throw publicError(400, 'No file was sent.')
+  if (!ALLOWED_TYPES.includes(mimeType)) {
+    throw publicError(400, 'File type not supported. Use PNG, JPG, WEBP or PDF.')
+  }
+  if (Math.floor((data.length * 3) / 4) > MAX_FILE_BYTES) {
+    throw publicError(413, 'File is too large. Maximum size is 5 MB.')
+  }
+  if (mimeType === 'application/pdf') return { kind: 'pdf', data }
+  return { kind: 'images', images: [{ data, mimeType }] }
+}
+
+function pagesNote(input) {
+  return input.kind === 'images' && input.images.length > 1
+    ? `\n\nThe ${input.images.length} images are pages 1 to ${input.images.length} of the same document, in order. Treat them as one document.`
+    : ''
 }
 
 async function handleChat(request, env) {
   const { document, messages } = await readJson(request)
 
-  if (!document || typeof document !== 'object') throw publicError(400, 'Tiada dokumen.')
-  if (!Array.isArray(messages) || messages.length === 0) throw publicError(400, 'Tiada soalan.')
+  if (!document || typeof document !== 'object') throw publicError(400, 'No document was provided.')
+  if (!Array.isArray(messages) || messages.length === 0) throw publicError(400, 'No question was provided.')
 
   const history = messages
     .slice(-MAX_HISTORY)
@@ -129,9 +162,9 @@ async function handleChat(request, env) {
     .map((m) => ({ role: m.role, content: m.content.slice(0, MAX_QUESTION_CHARS * 4) }))
 
   const last = history[history.length - 1]
-  if (!last || last.role !== 'user') throw publicError(400, 'Mesej terakhir mesti dari user.')
+  if (!last || last.role !== 'user') throw publicError(400, 'The last message must come from the user.')
   if (last.content.length > MAX_QUESTION_CHARS) {
-    throw publicError(400, `Soalan terlalu panjang (maksimum ${MAX_QUESTION_CHARS} aksara).`)
+    throw publicError(400, `Question is too long (maximum ${MAX_QUESTION_CHARS} characters).`)
   }
 
   const docForPrompt = {
@@ -171,13 +204,14 @@ async function withProviders(env, { gemini, workersAi }) {
   if ((mode === 'auto' || mode === 'workers-ai') && hasWorkersAi) order.push(['workers-ai', workersAi])
 
   if (order.length === 0) {
-    throw publicError(500, 'Tiada provider AI dikonfigurasi. Set GEMINI_API_KEY atau binding "ai" dalam wrangler.jsonc.')
+    throw publicError(500, 'No AI provider is configured. Set GEMINI_API_KEY or the "ai" binding in wrangler.jsonc.')
   }
 
   let lastErr
   for (const [name, fn] of order) {
     try {
-      return { text: await fn(), provider: name }
+      const out = await fn()
+      return typeof out === 'string' ? { text: out, provider: name } : { ...out, provider: name }
     } catch (err) {
       lastErr = err
       // Ralat sebab input user (fail rosak, disekat) -> jangan cuba provider lain
@@ -190,14 +224,14 @@ async function withProviders(env, { gemini, workersAi }) {
 
 // ---------- Gemini ----------
 
-function geminiExtract(env, data, mimeType) {
+function geminiExtract(env, input) {
+  const fileParts =
+    input.kind === 'pdf'
+      ? [{ inline_data: { mime_type: 'application/pdf', data: input.data } }]
+      : input.images.map((img) => ({ inline_data: { mime_type: img.mimeType, data: img.data } }))
+
   return callGemini(env, {
-    contents: [
-      {
-        role: 'user',
-        parts: [{ inline_data: { mime_type: mimeType, data } }, { text: EXTRACT_PROMPT }],
-      },
-    ],
+    contents: [{ role: 'user', parts: [...fileParts, { text: EXTRACT_PROMPT + pagesNote(input) }] }],
     generationConfig: {
       temperature: 0.1,
       responseMimeType: 'application/json',
@@ -254,9 +288,9 @@ async function callGemini(env, basePayload) {
       const text = candidate?.content?.parts?.filter((p) => !p.thought).map((p) => p.text || '').join('') || ''
       if (!text) {
         if (candidate?.finishReason === 'SAFETY' || data.promptFeedback?.blockReason) {
-          throw publicError(400, 'Dokumen atau soalan ini disekat oleh penapis keselamatan AI.', true)
+          throw publicError(400, 'This document or question was blocked by the AI safety filter.', true)
         }
-        throw publicError(502, 'AI tak pulangkan jawapan. Cuba lagi.')
+        throw publicError(502, 'The AI returned an empty response. Please try again.')
       }
       return text
     }
@@ -274,12 +308,12 @@ async function callGemini(env, basePayload) {
     break
   }
 
-  if (lastStatus === 429) throw publicError(429, 'Had penggunaan Gemini dah penuh buat masa ni.')
-  if (lastStatus === 400) throw publicError(400, 'Gemini tak dapat proses fail ni.')
-  if (lastStatus === 404) throw publicError(500, `Model Gemini "${model}" tidak dijumpai. Semak GEMINI_MODEL.`)
-  if (lastStatus === 401 || lastStatus === 403) throw publicError(500, 'API key Gemini tidak sah.')
-  if (lastStatus === 0) throw publicError(502, 'Tak dapat hubungi Gemini.')
-  throw publicError(503, 'Gemini tengah sibuk sekarang. Cuba lagi dalam seminit.')
+  if (lastStatus === 429) throw publicError(429, 'Gemini usage limit reached for now.')
+  if (lastStatus === 400) throw publicError(400, 'Gemini could not process this file.')
+  if (lastStatus === 404) throw publicError(500, `Gemini model "${model}" was not found. Check GEMINI_MODEL.`)
+  if (lastStatus === 401 || lastStatus === 403) throw publicError(500, 'Invalid Gemini API key.')
+  if (lastStatus === 0) throw publicError(502, 'Could not reach Gemini.')
+  throw publicError(503, 'Gemini is busy right now. Please try again in a minute.')
 }
 
 // ---------- Cloudflare Workers AI ----------
@@ -288,14 +322,19 @@ function workersAiModel(env) {
   return env.WORKERS_AI_MODEL || '@cf/qwen/qwen3.8-27b'
 }
 
-async function workersAiExtract(env, data, mimeType) {
+async function workersAiExtract(env, input) {
+  if (input.kind === 'pdf') return workersAiExtractPdf(env, input.data)
+
   return runWorkersAi(env, {
     messages: [
       {
         role: 'user',
         content: [
-          { type: 'text', text: `${EXTRACT_PROMPT}\n\n${JSON_SHAPE}` },
-          { type: 'image_url', image_url: { url: `data:${mimeType};base64,${data}` } },
+          { type: 'text', text: `${EXTRACT_PROMPT}${pagesNote(input)}\n\n${JSON_SHAPE}` },
+          ...input.images.map((img) => ({
+            type: 'image_url',
+            image_url: { url: `data:${img.mimeType};base64,${img.data}` },
+          })),
         ],
       },
     ],
@@ -303,6 +342,54 @@ async function workersAiExtract(env, data, mimeType) {
     max_completion_tokens: 4096,
     reasoning_effort: 'low',
   })
+}
+
+// PDF digital: keluarkan teks guna toMarkdown (percuma), kemudian minta model susun jadi JSON.
+// PDF scan (tiada teks): beritahu browser supaya hantar muka surat sebagai gambar.
+async function workersAiExtractPdf(env, data) {
+  let markdown = ''
+  try {
+    let res = await env.AI.toMarkdown({
+      name: 'document.pdf',
+      blob: new Blob([base64ToBytes(data)], { type: 'application/pdf' }),
+    })
+    if (Array.isArray(res)) res = res[0]
+    if (res && res.format !== 'error') markdown = String(res.data || '')
+    else if (res?.error) console.warn('toMarkdown error:', res.error)
+  } catch (err) {
+    console.warn('toMarkdown failed:', err?.message || err)
+  }
+
+  const meaningful = markdown.replace(/[#*_`>|\-\s]/g, '').length
+  if (meaningful < MIN_PDF_TEXT_CHARS) {
+    throw publicError(
+      422,
+      'This PDF looks scanned. Its pages will be read as images.',
+      true,
+      'PDF_NEEDS_IMAGES',
+    )
+  }
+
+  const text = markdown.slice(0, MAX_PDF_TEXT_CHARS)
+  const out = await runWorkersAi(env, {
+    messages: [
+      {
+        role: 'user',
+        content: `${EXTRACT_PROMPT}
+
+The document is a PDF that was converted to Markdown text below. Table layout may be partly lost; rebuild tables where you can.
+<document>
+${text}
+</document>
+
+${JSON_SHAPE}`,
+      },
+    ],
+    temperature: 0.1,
+    max_completion_tokens: 4096,
+    reasoning_effort: 'low',
+  })
+  return { text: out, pdfText: text }
 }
 
 function workersAiChat(env, system, history) {
@@ -323,9 +410,9 @@ async function runWorkersAi(env, input) {
     const msg = String(err?.message || err)
     console.error('Workers AI error', model, msg.slice(0, 300))
     if (/neuron|limit|quota|429|capacity/i.test(msg)) {
-      throw publicError(429, 'Kuota AI percuma untuk hari ini dah habis. Cuba lagi esok.')
+      throw publicError(429, 'The free AI quota for today has been used up. Please try again tomorrow.')
     }
-    throw publicError(502, 'Servis AI sedang bermasalah. Cuba lagi.')
+    throw publicError(502, 'The AI service is having problems. Please try again.')
   }
 
   // Model baru pulangkan format OpenAI (choices), model lama pulangkan { response }
@@ -334,7 +421,7 @@ async function runWorkersAi(env, input) {
   text = String(text)
     .replace(/<think>[\s\S]*?<\/think>/g, '') // buang "fikiran" model kalau ada
     .trim()
-  if (!text) throw publicError(502, 'AI tak pulangkan jawapan. Cuba lagi.')
+  if (!text) throw publicError(502, 'The AI returned an empty response. Please try again.')
   return text
 }
 
@@ -388,16 +475,24 @@ async function readJson(request) {
   try {
     return await request.json()
   } catch {
-    throw publicError(400, 'Request tidak sah.')
+    throw publicError(400, 'Invalid request.')
   }
 }
 
-function publicError(status, message, noFallback = false) {
+function publicError(status, message, noFallback = false, code) {
   const err = new Error(message)
   err.status = status
   err.publicMessage = message
-  err.noFallback = noFallback || (status === 400 && /tidak disokong|terlalu|Tiada|tidak sah|PDF/.test(message))
+  if (code) err.code = code
+  err.noFallback = noFallback || status === 413 || (status === 400 && /not supported|too large|too long|No file|No document|No question|No pages|Invalid|must come from/i.test(message))
   return err
+}
+
+function base64ToBytes(b64) {
+  const bin = atob(b64)
+  const bytes = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+  return bytes
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))

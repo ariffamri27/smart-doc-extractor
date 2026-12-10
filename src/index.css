@@ -133,6 +133,7 @@ button { font: inherit; }
 .badge--medium { color: var(--warn); border-color: rgba(251, 191, 36, 0.3); }
 .badge--low { color: var(--danger); border-color: rgba(248, 113, 113, 0.3); }
 .results__title { font-size: 1.35rem; }
+.provider { margin-top: 0.2rem; font-family: var(--mono); font-size: 0.75rem; }
 
 .tabs { display: flex; gap: 0.3rem; border-bottom: 1px solid var(--border); margin: 1.2rem 0 1rem; overflow-x: auto; }
 .tab { background: none; border: 0; color: var(--muted); padding: 0.6rem 0.9rem; cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap; display: flex; align-items: center; gap: 0.4rem; }
