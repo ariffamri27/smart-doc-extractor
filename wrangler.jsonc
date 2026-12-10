@@ -1,0 +1,26 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "smart-doc-extractor",
+  "main": "worker/index.js",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  // Cloudflare Workers AI (tak perlu API key)
+  "ai": {
+    "binding": "AI"
+  },
+  "vars": {
+    // "auto" = Gemini dulu, kalau gagal tukar ke Workers AI
+    // "gemini" = Gemini sahaja | "workers-ai" = Workers AI sahaja
+    "AI_PROVIDER": "workers-ai",
+    // Senarai model Gemini: https://ai.google.dev/gemini-api/docs/models
+    "GEMINI_MODEL": "gemini-flash-latest",
+    // "low" untuk lebih laju (model Gemini 3). Kosongkan ("") kalau model tak support.
+    "GEMINI_THINKING_LEVEL": "low",
+    // Model vision Workers AI: https://developers.cloudflare.com/workers-ai/models/
+    "WORKERS_AI_MODEL": "@cf/qwen/qwen3.8-27b"
+  },
+  "observability": { "enabled": true }
+}
